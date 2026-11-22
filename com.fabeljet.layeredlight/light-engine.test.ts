@@ -510,4 +510,57 @@ describe('LightEngine', () => {
         .toBeGreaterThan(devicesBefore);
     });
   });
+
+  // Issue #2: step sequences must advance on their own boundaries, not on the heartbeat
+  describe('step animation scheduling (issue #2)', () => {
+    test('10|3s|00|2s|88|5s|ff plays each step on time with no heartbeat running', async () => {
+      jest.useFakeTimers({ now: 0 });
+      const alice = createMockLightDevice('alice');
+      const deviceProvider = createMockDeviceProvider([alice]);
+      const sceneProvider = createMockSceneProvider(['layer1']);
+      // Heartbeat far longer than the sequence, and never started: only the animation timer can advance it.
+      const engine = createEngine({ sceneProvider, lightControllerDeps: { deviceProvider } }, 600000);
+
+      await engine.setLayer('layer1', 'alice:10|3s|00|2s|88|5s|ff', 0);
+      await engine.tick(0);
+
+      const dimAt = async (ms: number) => {
+        await jest.advanceTimersByTimeAsync(ms - Date.now());
+        const value = engine.getCurrentLightValues().get('alice') as number[];
+        return value[0];
+      };
+
+      expect(await dimAt(1000)).toBeCloseTo(0x10 / 255, 3);
+      expect(await dimAt(2900)).toBeCloseTo(0x10 / 255, 3);
+      expect(await dimAt(3200)).toBeCloseTo(0, 3);
+      expect(await dimAt(4900)).toBeCloseTo(0, 3);
+      expect(await dimAt(5200)).toBeCloseTo(0x88 / 255, 3);
+      expect(await dimAt(9900)).toBeCloseTo(0x88 / 255, 3);
+      expect(await dimAt(10200)).toBeCloseTo(1, 3);
+      expect(await dimAt(20000)).toBeCloseTo(1, 3);
+    });
+
+    test('a looping step pattern keeps cycling across two periods without the heartbeat', async () => {
+      jest.useFakeTimers({ now: 0 });
+      const alice = createMockLightDevice('alice');
+      const deviceProvider = createMockDeviceProvider([alice]);
+      const sceneProvider = createMockSceneProvider(['layer1']);
+      const engine = createEngine({ sceneProvider, lightControllerDeps: { deviceProvider } }, 600000);
+
+      await engine.setLayer('layer1', 'alice:ff|2s|40|2s|', 0);
+      await engine.tick(0);
+
+      const dimAt = async (ms: number) => {
+        await jest.advanceTimersByTimeAsync(ms - Date.now());
+        const value = engine.getCurrentLightValues().get('alice') as number[];
+        return value[0];
+      };
+
+      expect(await dimAt(1000)).toBeCloseTo(1, 3);
+      expect(await dimAt(3000)).toBeCloseTo(0x40 / 255, 3);
+      expect(await dimAt(5000)).toBeCloseTo(1, 3);
+      expect(await dimAt(7000)).toBeCloseTo(0x40 / 255, 3);
+      expect(await dimAt(9000)).toBeCloseTo(1, 3);
+    });
+  });
 });

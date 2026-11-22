@@ -259,10 +259,11 @@ export class LightEngine {
   private scheduleAnimationTick(infoMap: Map<string, SegmentInfo>) {
     let minRemaining = Infinity;
     for (const [, info] of infoMap) {
-      if (info.transition !== null) {
-        const remaining = info.transition.totalMs - info.transition.elapsedMs;
-        if (remaining > 0) minRemaining = Math.min(minRemaining, remaining);
-      }
+      // Wake at every segment boundary, including hold and step segments (transition is null there).
+      const remaining = info.transition !== null
+        ? info.transition.totalMs - info.transition.elapsedMs
+        : info.segmentRemainingMs;
+      if (remaining !== null && remaining > 0) minRemaining = Math.min(minRemaining, remaining);
     }
 
     if (this.animationTickId) {

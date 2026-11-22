@@ -649,6 +649,89 @@ describe('SceneManager', () => {
     });
   });
 
+  // Issue #2: a step separator is the time spent leaving the keyframe before it
+  describe('step hold semantics (issue #2)', () => {
+    const SEQUENCE = '10|3s|00|2s|88|5s|ff';
+
+    test('each |d| holds the keyframe that precedes it', () => {
+      const result = getUtil().parseLightValue(SEQUENCE) as Animation;
+      expect(result.loop).toBe(false);
+      expect(result.keyframes.map((kf) => kf.holdMs)).toEqual([3000, 2000, 5000, undefined]);
+    });
+
+    test('plays the steps in order with the specified timing', () => {
+      const anim = getUtil().parseLightValue(SEQUENCE);
+      const at = (ms: number) => getUtil().eval(anim, 0, ms);
+      const low = getUtil().parseSimpleValue('10');
+      const black = getUtil().parseSimpleValue('00');
+      const half = getUtil().parseSimpleValue('88');
+      const full = getUtil().parseSimpleValue('ff');
+
+      expect(at(0)).toEqual(low);
+      expect(at(2999)).toEqual(low);
+      expect(at(3000)).toEqual(black);
+      expect(at(4999)).toEqual(black);
+      expect(at(5000)).toEqual(half);
+      expect(at(9999)).toEqual(half);
+      expect(at(10000)).toEqual(full);
+      expect(at(600000)).toEqual(full);
+    });
+
+    test('a looping step pattern holds the last keyframe for the trailing duration, then wraps', () => {
+      const anim = getUtil().parseLightValue('ff|5s|88|5s|aa|5s|') as Animation;
+      expect(anim.loop).toBe(true);
+      expect(anim.keyframes.map((kf) => kf.holdMs)).toEqual([5000, 5000, 5000]);
+
+      const at = (ms: number) => getUtil().eval(anim, 0, ms);
+      const ff = getUtil().parseSimpleValue('ff');
+      const mid = getUtil().parseSimpleValue('88');
+      const aa = getUtil().parseSimpleValue('aa');
+      expect(at(0)).toEqual(ff);
+      expect(at(4999)).toEqual(ff);
+      expect(at(5000)).toEqual(mid);
+      expect(at(10000)).toEqual(aa);
+      expect(at(14999)).toEqual(aa);
+      expect(at(15000)).toEqual(ff);
+      expect(at(20000)).toEqual(mid);
+    });
+
+    test('a trailing |d| does not overwrite a hold already on the final keyframe', () => {
+      const anim = getUtil().parseLightValue('ff|1s|00|2s|') as Animation;
+      expect(anim.keyframes.map((kf) => kf.holdMs)).toEqual([1000, 2000]);
+    });
+
+    test('a soft /d/ fade keeps its transition on the following keyframe', () => {
+      const result = getUtil().parseLightValue('00/2s/ff') as Animation;
+      expect(result.keyframes[0].holdMs).toBeUndefined();
+      expect(result.keyframes[1].transitionMs).toBe(2000);
+    });
+
+    test('a /d/ separator into on/off holds the preceding keyframe without turning its fade into a step', () => {
+      const result = getUtil().parseLightValue('00/2s/ff/5s/off') as Animation;
+      expect(result.keyframes[1].transitionMs).toBe(2000);
+      expect(result.keyframes[1].holdMs).toBe(5000);
+      expect(result.keyframes[1].hard).toBe(false);
+      expect(result.keyframes[2].value).toBe(false);
+    });
+
+    test('a leading |d| still holds the first keyframe', () => {
+      const result = getUtil().parseLightValue('|2s|ff') as Animation;
+      expect(result.keyframes[0].holdMs).toBe(2000);
+    });
+
+    test('hold and step segments report the time left in the segment', () => {
+      const anim = getUtil().parseLightValue(SEQUENCE);
+      expect(getUtil().evalSegmentInfo(anim, 0, 1000).segmentRemainingMs).toBe(2000);
+      expect(getUtil().evalSegmentInfo(anim, 0, 3500).segmentRemainingMs).toBe(1500);
+      expect(getUtil().evalSegmentInfo(anim, 0, 9000).segmentRemainingMs).toBe(1000);
+    });
+
+    test('a finished non-looping animation reports no further boundary', () => {
+      const anim = getUtil().parseLightValue(SEQUENCE);
+      expect(getUtil().evalSegmentInfo(anim, 0, 10000).segmentRemainingMs).toBeNull();
+    });
+  });
+
   // Issue #7 (from review): SegmentInfo / evalSegmentInfo
   describe('evalSegmentInfo', () => {
     test('static value returns transition: null', () => {
