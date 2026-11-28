@@ -121,6 +121,15 @@ and on shared circuits each bulb command can cause a visible or electrical distu
   set directly instead.
 - **Hold and step segments**: when the evaluated value equals the known value (the earlier
   hardware fade already targeted it), no command is sent.
+- **One axis per fade, nothing else while it runs**: a hardware fade carries a single axis. On older
+  Zigbee bulbs a colour or temperature command that arrives while a brightness fade is running
+  cancels it (the fade collapses to a jump, or stops part-way). So for a setting with more than one
+  axis, the axes that are not fading are set first, one command at a time, without a duration, and
+  the fade command is the last command sent to that light in the evaluation. The axis that fades is
+  the one with the largest weighted change (brightness ×3, hue ×1, saturation ×0.5, temperature ×1);
+  this applies to `[dim, temperature]` settings as well as `[hue, saturation, dim]`.
+- **Unchanged axes are not sent**: an axis whose target equals the known value (temperature held
+  constant across a brightness ramp, for example) produces no command, with or without a duration.
 
 ## Optimizer
 

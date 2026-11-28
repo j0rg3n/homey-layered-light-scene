@@ -158,10 +158,13 @@ export class LightController {
     } else if (setting.length === 2) {
       const [l, t] = setting;
       if (duration && l > 0.01 && !assumeOn) await this.setOnOff(device, true);
-      const ops: Promise<void>[] = [
-        this.setCapabilityFloat(device, 'dim', l, duration),
-        this.setCapabilityFloat(device, 'light_temperature', t, duration),
-      ];
+      const known = this.knownValues.get(device.name);
+      // An axis that is already at its target is not sent: on some bulbs any temperature command
+      // arriving during a brightness fade cancels the fade.
+      const temperatureUnchanged = Array.isArray(known) && known.length === 2
+        && Math.abs(known[1] - t) <= POSITION_EPSILON;
+      const ops: Promise<void>[] = [this.setCapabilityFloat(device, 'dim', l, duration)];
+      if (!temperatureUnchanged) ops.push(this.setCapabilityFloat(device, 'light_temperature', t, duration));
       if (!duration) ops.push(this.setOnOff(device, l > 0.01));
       await Promise.all(ops);
       this.recordKnown(device.name, setting);
@@ -344,6 +347,36 @@ export class LightController {
     }
   }
 
+  // [dim, temperature]: one axis carries the fade, the other is set first without a duration, and the
+  // fade is the last command sent. On older Zigbee bulbs a temperature command during a brightness
+  // fade cancels it, and two timed commands at once collapse the brightness fade to a jump.
+  private async fadeDimTemperature(
+    device: LightDevice,
+    from: number[],
+    to: number[],
+    durationMs: number,
+    assumeOn: boolean,
+  ) {
+    const [fL, fT] = from;
+    const [tL, tT] = to;
+    const known = this.knownValues.get(device.name);
+    const knownT = Array.isArray(known) && known.length === 2 ? known[1] : fT;
+
+    if (Math.abs(tL - fL) * 3 >= Math.abs(tT - fT)) {
+      // Brightness dominates: settle the temperature, then fade brightness.
+      if (Math.abs(knownT - tT) > POSITION_EPSILON) await this.setCapabilityFloat(device, 'light_temperature', tT);
+      if (tL > 0.01 && !assumeOn) await this.setOnOff(device, true);
+      await this.setCapabilityFloat(device, 'dim', tL, durationMs);
+    } else {
+      // Temperature dominates: settle the brightness, then fade temperature.
+      if (tL > 0.01 && !assumeOn) await this.setOnOff(device, true);
+      await this.setCapabilityFloat(device, 'dim', tL);
+      if (tL <= 0.01) await this.setOnOff(device, false);
+      await this.setCapabilityFloat(device, 'light_temperature', tT, durationMs);
+    }
+    this.recordKnown(device.name, to);
+  }
+
   // Fades only the dominant dimension; snaps the others to avoid multi-axis interpolation
   // artifacts (e.g. fading through white when transitioning between two saturated colors).
   // Weights: dim × 3, hue × 1 (max 0.5 for complementary), saturation × 0.5.
@@ -354,6 +387,10 @@ export class LightController {
     durationMs: number,
     assumeOn = false,
   ) {
+    if (Array.isArray(from) && Array.isArray(to) && from.length === 2 && to.length === 2) {
+      await this.fadeDimTemperature(device, from, to, durationMs, assumeOn);
+      return;
+    }
     if (!Array.isArray(from) || !Array.isArray(to) || from.length !== 3 || to.length !== 3) {
       await this.applySimpleSetting(device, to, durationMs, assumeOn);
       return;

@@ -279,4 +279,73 @@ describe('LightController', () => {
       expect(settingsClose(true, true)).toBe(true);
     });
   });
+  // A brightness fade must not share the wire with other axes: on older Zigbee bulbs a temperature
+  // command during the fade cancels it (measured), so the fade carries one axis and goes last.
+  describe('one axis per fade', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const callsOf = (device: LightDevice) => (device.setCapabilityValue as jest.Mock).mock.calls.map((c: any) => c[0]);
+
+    test('a dim ramp with constant temperature sends no temperature command with a duration', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.emitInterpolation(device, [0, 1], [0.5, 1], 3000);
+
+      const timed = callsOf(device).filter((c) => c.duration);
+      expect(timed).toHaveLength(1);
+      expect(timed[0].capabilityId).toBe('dim');
+    });
+
+    test('an unchanged temperature is not sent again once known', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+      await controller.applySimpleSetting(device, [0.2, 0.7]);
+      (device.setCapabilityValue as jest.Mock).mockClear();
+
+      await controller.applySimpleSetting(device, [0.4, 0.7]);
+
+      expect(callsOf(device).some((c) => c.capabilityId === 'light_temperature')).toBe(false);
+    });
+
+    test('when brightness dominates, temperature is set first without a duration and the dim fade goes last', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.emitInterpolation(device, [0.2, 0.2], [0.9, 0.5], 3000);
+
+      const calls = callsOf(device);
+      const fadeIdx = calls.findIndex((c) => c.duration);
+      expect(calls[fadeIdx].capabilityId).toBe('dim');
+      expect(calls.filter((c) => c.duration)).toHaveLength(1);
+      expect(fadeIdx).toBe(calls.length - 1);
+      const tempSetIdx = calls.findIndex((c) => c.capabilityId === 'light_temperature' && Math.abs(c.value - 0.5) < 0.01);
+      expect(tempSetIdx).toBeGreaterThan(-1);
+      expect(tempSetIdx).toBeLessThan(fadeIdx);
+    });
+
+    test('when temperature dominates, brightness is set first and the temperature fade goes last', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.emitInterpolation(device, [0.5, 0.0], [0.55, 1.0], 3000);
+
+      const calls = callsOf(device);
+      const fadeIdx = calls.findIndex((c) => c.duration);
+      expect(calls[fadeIdx].capabilityId).toBe('light_temperature');
+      expect(calls.filter((c) => c.duration)).toHaveLength(1);
+      expect(fadeIdx).toBe(calls.length - 1);
+    });
+
+    test('fading to dark with constant temperature sends nothing after the fade command', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.emitInterpolation(device, [0.5, 1], [0, 1], 3000);
+
+      const calls = callsOf(device);
+      const fadeIdx = calls.findIndex((c) => c.duration);
+      expect(calls[fadeIdx].capabilityId).toBe('dim');
+      expect(fadeIdx).toBe(calls.length - 1);
+    });
+  });
 });
