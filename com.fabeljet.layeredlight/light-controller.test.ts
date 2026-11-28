@@ -58,7 +58,7 @@ describe('LightController', () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         .filter((c: any) => c[0].capabilityId === 'dim')
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        .map((c: any) => ({ value: c[0].value, duration: c[0].duration }));
+        .map((c: any) => ({ value: c[0].value, duration: c[0].opts?.duration }));
 
       // First call: current value [0.3], no duration
       expect(dimCalls[0].value).toBeCloseTo(0.3, 2);
@@ -94,13 +94,13 @@ describe('LightController', () => {
       const dimCall = (device.setCapabilityValue as jest.Mock).mock.calls
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         .find((c: any) => c[0].capabilityId === 'dim');
-      expect(dimCall![0].duration).toBe(1500);
+      expect(dimCall![0].opts.duration).toBe(1500);
     });
   });
   // Command economy: no command that changes nothing, and fades measured from evaluation start
   describe('command economy', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const callsOf = (device: LightDevice) => (device.setCapabilityValue as jest.Mock).mock.calls.map((c: any) => c[0]);
+    const callsOf = (device: LightDevice) => (device.setCapabilityValue as jest.Mock).mock.calls.map((c: any) => ({ ...c[0], duration: c[0].opts?.duration }));
     const clear = (device: LightDevice) => (device.setCapabilityValue as jest.Mock).mockClear();
 
     afterEach(() => jest.restoreAllMocks());
@@ -283,7 +283,7 @@ describe('LightController', () => {
   // command during the fade cancels it (measured), so the fade carries one axis and goes last.
   describe('one axis per fade', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const callsOf = (device: LightDevice) => (device.setCapabilityValue as jest.Mock).mock.calls.map((c: any) => c[0]);
+    const callsOf = (device: LightDevice) => (device.setCapabilityValue as jest.Mock).mock.calls.map((c: any) => ({ ...c[0], duration: c[0].opts?.duration }));
 
     test('a dim ramp with constant temperature sends no temperature command with a duration', async () => {
       const device = createMockDevice();
@@ -346,6 +346,41 @@ describe('LightController', () => {
       const fadeIdx = calls.findIndex((c) => c.duration);
       expect(calls[fadeIdx].capabilityId).toBe('dim');
       expect(fadeIdx).toBe(calls.length - 1);
+    });
+  });
+  // The Homey API client reads the transition time from opts.duration and silently drops anything else,
+  // so a top-level duration means every "hardware fade" is a plain jump.
+  describe('duration reaches the Homey API', () => {
+    type SentArgs = { capabilityId: string; opts?: { duration?: number } };
+    const sentArgs = (device: LightDevice): SentArgs[] => (device.setCapabilityValue as jest.Mock).mock.calls.map(([a]) => a as SentArgs);
+
+    test('timed commands carry opts.duration and no top-level duration', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.applySimpleSetting(device, [0.7], 1500);
+
+      const dimArg = sentArgs(device).find((a) => a.capabilityId === 'dim');
+      expect(dimArg!.opts).toEqual({ duration: 1500 });
+      expect(dimArg).not.toHaveProperty('duration');
+    });
+
+    test('untimed commands carry no opts', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.applySimpleSetting(device, [0.7]);
+
+      expect(sentArgs(device).every((a) => a.opts === undefined)).toBe(true);
+    });
+
+    test('onoff fades carry opts.duration too', async () => {
+      const device = createMockDevice();
+      const controller = createController();
+
+      await controller.setOnOff(device, false, 2000);
+
+      expect((device.setCapabilityValue as jest.Mock).mock.calls[0][0].opts).toEqual({ duration: 2000 });
     });
   });
 });

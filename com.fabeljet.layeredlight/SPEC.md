@@ -100,6 +100,14 @@ For linear transitions:
 For step transitions:
 1. Set value at keyframe time, unless the light is already known to hold it
 
+### Transition time reaches Homey as `opts.duration`
+
+The Homey API client reads a transition time from `opts.duration` of `setCapabilityValue` and
+ignores any other key. A timed command is therefore sent as
+`setCapabilityValue({ capabilityId, value, opts: { duration } })`, and an untimed one carries no
+`opts`. A `duration` placed at the top level of the argument is dropped silently: the light jumps
+and the bulb applies its own short default ramp, so every fade looks like a step.
+
 ### Command economy and timing
 
 Every command is a network round trip to Homey (typically 100–250 ms, occasionally 2–3 s) and a

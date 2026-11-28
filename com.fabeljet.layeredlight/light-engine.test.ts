@@ -150,7 +150,7 @@ describe('LightEngine', () => {
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       // At least one call should carry a duration > 0 (the hardware fade target command)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const callsWithDuration = calls.filter((c: any) => c[0].duration && c[0].duration > 0);
+      const callsWithDuration = calls.filter((c: any) => c[0].opts?.duration && c[0].opts?.duration > 0);
       expect(callsWithDuration.length).toBeGreaterThan(0);
     });
 
@@ -204,7 +204,7 @@ describe('LightEngine', () => {
         (c: any) => c[0].capabilityId === 'onoff' && c[0].value === false,
       );
       const firstSegment2DimFadeIdx = calls.findIndex(
-        (c: any) => c[0].capabilityId === 'dim' && c[0].duration > 0 && c[0].duration < 2000,
+        (c: any) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0 && c[0].opts?.duration < 2000,
       );
       expect(firstOnoffFalseIdx).toBeLessThan(firstSegment2DimFadeIdx);
     });
@@ -224,13 +224,13 @@ describe('LightEngine', () => {
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       // The hw fade step should use duration only for 'dim', not for hue or saturation
       const dimFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'dim' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0,
       );
       const hueFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'light_hue' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'light_hue' && c[0].opts?.duration > 0,
       );
       const satFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'light_saturation' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'light_saturation' && c[0].opts?.duration > 0,
       );
       expect(dimFade.length).toBeGreaterThan(0);
       expect(hueFade).toHaveLength(0);
@@ -250,10 +250,10 @@ describe('LightEngine', () => {
 
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       const dimFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'dim' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0,
       );
       const hueFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'light_hue' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'light_hue' && c[0].opts?.duration > 0,
       );
       expect(dimFade).toHaveLength(0);
       expect(hueFade.length).toBeGreaterThan(0);
@@ -271,7 +271,7 @@ describe('LightEngine', () => {
 
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const onoffWithDuration = calls.filter((c: any) => c[0].capabilityId === 'onoff' && c[0].duration > 0);
+      const onoffWithDuration = calls.filter((c: any) => c[0].capabilityId === 'onoff' && c[0].opts?.duration > 0);
       expect(onoffWithDuration).toHaveLength(0);
     });
 
@@ -290,11 +290,11 @@ describe('LightEngine', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const onoffCalls = calls.filter((c: any) => c[0].capabilityId === 'onoff');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const dimCalls = calls.filter((c: any) => c[0].capabilityId === 'dim' && c[0].duration > 0);
+      const dimCalls = calls.filter((c: any) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0);
       // onoff=true must appear before the dim fade (light must be on before hw ramp starts)
       expect(onoffCalls.some((c: any) => c[0].value === true)).toBe(true);
       const firstOnIndex = calls.findIndex((c: any) => c[0].capabilityId === 'onoff' && c[0].value === true);
-      const firstDimFadeIndex = calls.findIndex((c: any) => c[0].capabilityId === 'dim' && c[0].duration > 0);
+      const firstDimFadeIndex = calls.findIndex((c: any) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0);
       expect(firstOnIndex).toBeLessThan(firstDimFadeIndex);
     });
 

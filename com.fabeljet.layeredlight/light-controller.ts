@@ -94,7 +94,7 @@ export class LightController {
     const description = `${device.name} ${capabilityName} to ${value} (=${scaledValue}${capability.units ?? ''}; range [${capability.min}, ${capability.max}])`;
 
     try {
-      await device.setCapabilityValue({ capabilityId: capabilityName, value: scaledValue, duration });
+      await device.setCapabilityValue({ capabilityId: capabilityName, value: scaledValue, opts: duration ? { duration } : undefined });
       log(`OK: ${description}${duration ? ` over ${duration}ms` : ''}`);
     } catch (error) {
       this.failedDevices.add(device.name);
@@ -104,7 +104,7 @@ export class LightController {
 
   async setOnOff(device: LightDevice, on: boolean, duration?: number) {
     try {
-      await device.setCapabilityValue({ capabilityId: 'onoff', value: on, duration });
+      await device.setCapabilityValue({ capabilityId: 'onoff', value: on, opts: duration ? { duration } : undefined });
       log(`OK: ${device.name} ${on ? 'on' : 'off'}${duration ? ` over ${duration}ms` : ''}`);
     } catch (error) {
       this.failedDevices.add(device.name);
