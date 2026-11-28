@@ -15,11 +15,31 @@ function wait(ms: number): Promise<void> {
   });
 }
 
+// A fade with less than this left is not worth sending; land on the target instead.
+const MIN_FADE_MS = 100;
+// Two positions closer than one 8-bit step on every axis are the same position.
+const POSITION_EPSILON = 1 / 255;
+
+/** True when two settings are the same position (hue compared around the circle). */
+export function settingsClose(a: Setting | undefined, b: Setting | undefined): boolean {
+  if (a === undefined || b === undefined) return false;
+  if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
+  if (a.length !== b.length) return false;
+  return a.every((v, i) => {
+    let d = Math.abs(v - b[i]);
+    if (i === 0 && a.length === 3) d = Math.min(d, 1 - d);
+    return d <= POSITION_EPSILON;
+  });
+}
+
 export class LightController {
 
   private deviceProvider: DeviceProvider;
   private activeAnimations: Map<string, { cancel: () => void }> = new Map();
   private knownValues: Map<string, Setting> = new Map();
+  // Devices with a failed command since their last recorded value; their record is dropped so the
+  // next evaluation sends the value again instead of trusting it.
+  private failedDevices: Set<string> = new Set();
 
   // Listing devices costs a full Homey getDevices() round-trip. Cached, with a name index, so
   // a burst of ticks does not re-fetch and does not rescan the device list per light.
@@ -77,6 +97,7 @@ export class LightController {
       await device.setCapabilityValue({ capabilityId: capabilityName, value: scaledValue, duration });
       log(`OK: ${description}${duration ? ` over ${duration}ms` : ''}`);
     } catch (error) {
+      this.failedDevices.add(device.name);
       log(`Error: ${description}: ${error}`);
     }
   }
@@ -86,20 +107,32 @@ export class LightController {
       await device.setCapabilityValue({ capabilityId: 'onoff', value: on, duration });
       log(`OK: ${device.name} ${on ? 'on' : 'off'}${duration ? ` over ${duration}ms` : ''}`);
     } catch (error) {
+      this.failedDevices.add(device.name);
       log(`Error: ${device.name} ${on ? 'on' : 'off'}: ${error}`);
     }
   }
 
-  async applySimpleSetting(device: LightDevice, setting: number[]|boolean|null, duration?: number) {
+  private recordKnown(name: string, value: Setting) {
+    if (this.failedDevices.delete(name)) {
+      this.knownValues.delete(name);
+    } else {
+      this.knownValues.set(name, value);
+    }
+  }
+
+  /** assumeOn: the light is already known to be on, so a timed fade need not send onoff=true first. */
+  async applySimpleSetting(device: LightDevice, setting: number[]|boolean|null, duration?: number, assumeOn = false) {
     log(`Applying ${setting} to ${device.name}${duration ? ` over ${duration}ms` : ''}...`);
 
     if (setting === null) {
       await this.setOnOff(device, false, duration);
+      this.recordKnown(device.name, setting);
     } else if (setting === true || setting === false) {
       await this.setOnOff(device, setting, duration);
+      this.recordKnown(device.name, setting);
     } else if (setting.length === 3) {
       const [h, s, l] = setting;
-      if (duration && l > 0.01) await this.setOnOff(device, true); // must be on before fading to bright
+      if (duration && l > 0.01 && !assumeOn) await this.setOnOff(device, true); // must be on before fading to bright
       if (!duration && l > 0.01) {
         // Color before brightness: Homey serializes capabilities to the device, so the order
         // they're sent determines the order they take effect. Setting hue/sat first ensures
@@ -121,24 +154,24 @@ export class LightController {
         if (!duration) ops.push(this.setOnOff(device, false));
         await Promise.all(ops);
       }
-      this.knownValues.set(device.name, setting);
+      this.recordKnown(device.name, setting);
     } else if (setting.length === 2) {
       const [l, t] = setting;
-      if (duration && l > 0.01) await this.setOnOff(device, true);
+      if (duration && l > 0.01 && !assumeOn) await this.setOnOff(device, true);
       const ops: Promise<void>[] = [
         this.setCapabilityFloat(device, 'dim', l, duration),
         this.setCapabilityFloat(device, 'light_temperature', t, duration),
       ];
       if (!duration) ops.push(this.setOnOff(device, l > 0.01));
       await Promise.all(ops);
-      this.knownValues.set(device.name, setting);
+      this.recordKnown(device.name, setting);
     } else if (setting.length === 1) {
       const [l] = setting;
-      if (duration && l > 0.01) await this.setOnOff(device, true);
+      if (duration && l > 0.01 && !assumeOn) await this.setOnOff(device, true);
       const ops: Promise<void>[] = [this.setCapabilityFloat(device, 'dim', l, duration)];
       if (!duration) ops.push(this.setOnOff(device, l > 0.01));
       await Promise.all(ops);
-      this.knownValues.set(device.name, setting);
+      this.recordKnown(device.name, setting);
     }
   }
 
@@ -240,6 +273,7 @@ export class LightController {
   }
 
   async applySceneInfo(infoMap: Map<string, SegmentInfo>, changes: Scene) {
+    const anchorMs = Date.now();
     const lights = await this.resolveDevices(Object.keys(changes));
     const jobs: Promise<void>[] = [];
 
@@ -249,8 +283,9 @@ export class LightController {
 
       if (info.transition !== null) {
         const remainingMs = info.transition.totalMs - info.transition.elapsedMs;
-        jobs.push(this.emitInterpolation(device, info.value, info.transition.sTo, remainingMs));
-      } else {
+        jobs.push(this.emitInterpolation(device, info.value, info.transition.sTo, remainingMs, anchorMs));
+      } else if (!settingsClose(this.knownValues.get(device.name), info.value)) {
+        // A hold or step segment: nothing to send if the light already holds (or is fading to) it.
         jobs.push(this.applySimpleSetting(device, info.value));
       }
     }
@@ -270,18 +305,42 @@ export class LightController {
     return setting.length === 3 ? setting[2] : setting[0];
   }
 
-  async emitInterpolation(device: LightDevice, currentValue: Setting, targetValue: Setting, durationMs: number) {
-    // If the previous hw fade targeted dim≈0, the device may be at its hardware minimum
-    // brightness (not truly off). Send onoff=false first so we start from a clean off state.
-    const prevKnown = this.knownValues.get(device.name);
-    if (Array.isArray(prevKnown) && this.getLightness(prevKnown) <= 0.01) {
-      await this.setOnOff(device, false);
+  /**
+   * anchorMs is when this evaluation started (default: now). The fade is given the time left in the
+   * segment when it is sent, so time spent on earlier commands is not added to the end of the fade.
+   */
+  async emitInterpolation(
+    device: LightDevice,
+    currentValue: Setting,
+    targetValue: Setting,
+    durationMs: number,
+    anchorMs: number = Date.now(),
+  ) {
+    const known = this.knownValues.get(device.name);
+    const knownVisible = Array.isArray(known) && this.getLightness(known) > 0.01;
+    // Already at the start position and on: nothing to snap to.
+    const alreadyThere = knownVisible && settingsClose(known, currentValue);
+    let assumeOn = alreadyThere;
+
+    if (!alreadyThere) {
+      // If the previous hw fade targeted dim≈0, the device may be at its hardware minimum
+      // brightness (not truly off). Send onoff=false first so we start from a clean off state.
+      if (Array.isArray(known) && this.getLightness(known) <= 0.01) {
+        await this.setOnOff(device, false);
+      }
+      // Snap to current interpolated position immediately (no duration)
+      await this.applySimpleSetting(device, currentValue);
+      assumeOn = Array.isArray(currentValue) && this.getLightness(currentValue) > 0.01;
     }
-    // Snap to current interpolated position immediately (no duration)
-    await this.applySimpleSetting(device, currentValue);
-    // Delegate the remaining fade to Homey hardware, prioritizing the dominant dimension
+
     if (durationMs > 0) {
-      await this.applyPrioritizedFade(device, currentValue, targetValue, durationMs);
+      const remainingMs = durationMs - (Date.now() - anchorMs);
+      if (remainingMs >= MIN_FADE_MS) {
+        // Delegate the remaining fade to Homey hardware, prioritizing the dominant dimension
+        await this.applyPrioritizedFade(device, currentValue, targetValue, remainingMs, assumeOn);
+      } else {
+        await this.applySimpleSetting(device, targetValue);
+      }
     }
   }
 
@@ -293,9 +352,10 @@ export class LightController {
     from: Setting,
     to: Setting,
     durationMs: number,
+    assumeOn = false,
   ) {
     if (!Array.isArray(from) || !Array.isArray(to) || from.length !== 3 || to.length !== 3) {
-      await this.applySimpleSetting(device, to, durationMs);
+      await this.applySimpleSetting(device, to, durationMs, assumeOn);
       return;
     }
 
@@ -308,7 +368,7 @@ export class LightController {
 
     if (dimScore >= hueScore && dimScore >= satScore) {
       // Dim dominates — snap color to target first (invisible while dark), then fade brightness
-      if (tL > 0.01) await this.setOnOff(device, true);
+      if (tL > 0.01 && !assumeOn) await this.setOnOff(device, true);
       await Promise.all([
         this.setCapabilityFloat(device, 'light_hue', tH),
         this.setCapabilityFloat(device, 'light_saturation', tS),
@@ -316,7 +376,7 @@ export class LightController {
       await this.setCapabilityFloat(device, 'dim', tL, durationMs);
     } else if (hueScore >= satScore) {
       // Hue dominates — snap dim and saturation, fade hue only
-      if (tL > 0.01) await this.setOnOff(device, true);
+      if (tL > 0.01 && !assumeOn) await this.setOnOff(device, true);
       await Promise.all([
         this.setCapabilityFloat(device, 'dim', tL),
         this.setCapabilityFloat(device, 'light_saturation', tS),
@@ -325,7 +385,7 @@ export class LightController {
       await this.setCapabilityFloat(device, 'light_hue', tH, durationMs);
     } else {
       // Saturation dominates — snap dim and hue, fade saturation only
-      if (tL > 0.01) await this.setOnOff(device, true);
+      if (tL > 0.01 && !assumeOn) await this.setOnOff(device, true);
       await Promise.all([
         this.setCapabilityFloat(device, 'dim', tL),
         this.setCapabilityFloat(device, 'light_hue', tH),
@@ -334,7 +394,7 @@ export class LightController {
       await this.setCapabilityFloat(device, 'light_saturation', tS, durationMs);
     }
 
-    this.knownValues.set(device.name, to);
+    this.recordKnown(device.name, to);
   }
 
   getKnownValues(): Map<string, Setting> {

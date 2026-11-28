@@ -94,11 +94,33 @@ See KEYFRAME_DESIGN.md Section 4 (Interpolation).
 See KEYFRAME_DESIGN.md Section 6 (Output Command Generation).
 
 For linear transitions:
-1. Set current value immediately (duration=0)
+1. Set current value immediately (duration=0), unless the light is already known to be there
 2. Set target value with duration
 
 For step transitions:
-1. Set value at keyframe time
+1. Set value at keyframe time, unless the light is already known to hold it
+
+### Command economy and timing
+
+Every command is a network round trip to Homey (typically 100–250 ms, occasionally 2–3 s) and a
+transition on the bulb itself, so commands that change nothing are not free: they delay the fade,
+and on shared circuits each bulb command can cause a visible or electrical disturbance.
+
+- **Known value**: a light's last successfully commanded value is recorded for every kind of
+  setting, including `on`, `off` and `null`. A command that fails removes the record, so the
+  next evaluation re-sends it.
+- **Skip the snap**: when the light is known to be on and already at the interpolated start
+  position (within 1/255 on every axis; hue compared around the circle), step 1 is skipped. A
+  light whose known value is dark (lightness ≤ 0.01) is never skipped, because it may be resting
+  at its hardware minimum and needs an explicit `off` first.
+- **No repeated `on`**: once step 1 has run (or been skipped) for a visible value, the light is
+  known to be on, so the fade does not send `onoff=true` again. Fading up from dark still sends it.
+- **Duration is measured from the evaluation, not from the send**: the fade is given the time
+  left in the segment *when the fade command is sent*, so time spent on earlier commands in the
+  same evaluation is not added to the end of the fade. If less than 100 ms is left, the target is
+  set directly instead.
+- **Hold and step segments**: when the evaluated value equals the known value (the earlier
+  hardware fade already targeted it), no command is sent.
 
 ## Optimizer
 
