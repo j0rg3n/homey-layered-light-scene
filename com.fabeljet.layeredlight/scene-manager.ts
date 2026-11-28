@@ -35,6 +35,11 @@ export interface SegmentInfo {
     elapsedMs: number;
     isStep: boolean;
   } | null;
+  /**
+   * Time until the current segment ends and the value may change, populated for hold and step
+   * segments as well as transitions. Null when the value never changes again.
+   */
+  segmentRemainingMs: number | null;
 }
 
 export type LightValue = number[] | boolean | null | Animation;
@@ -378,7 +383,13 @@ export class SceneManager {
       };
 
       if (pendingDuration) {
-        if (pendingDuration.hard || isBinary) {
+        const prevKf = keyframes.length > 0 ? keyframes[keyframes.length - 1] : undefined;
+        if (prevKf && (pendingDuration.hard || isBinary)) {
+          // A step separator is the time spent leaving the keyframe that precedes it:
+          // hold the previous keyframe for the duration, then snap to this one.
+          prevKf.holdMs = (prevKf.holdMs || 0) + pendingDuration.ms;
+        } else if (pendingDuration.hard || isBinary) {
+          // Leading separator with no preceding keyframe: hold this one.
           keyframe.holdMs = pendingDuration.ms;
           keyframe.hard = true;
         } else {
@@ -556,7 +567,7 @@ export class SceneManager {
         }
       }
       if (!found) {
-        result.set(lightName, { value: false, transition: null });
+        result.set(lightName, { value: false, transition: null, segmentRemainingMs: null });
       }
     }
     return result;
@@ -611,13 +622,13 @@ export class SceneManager {
 
   evalSegmentInfo(pattern: LightValue, tAssign: number, tNow: number): SegmentInfo {
     if (!isAnimation(pattern)) {
-      return { value: pattern as Setting, transition: null };
+      return { value: pattern as Setting, transition: null, segmentRemainingMs: null };
     }
 
     const animation = pattern as Animation;
     const { keyframes } = animation;
     if (keyframes.length === 0) {
-      return { value: null, transition: null };
+      return { value: null, transition: null, segmentRemainingMs: null };
     }
 
     const keyframeDuration = keyframes.reduce((sum, kf) => {
@@ -626,7 +637,7 @@ export class SceneManager {
     const totalDuration = keyframeDuration + (animation.loopTransitionMs || 0);
 
     if (totalDuration === 0) {
-      return { value: keyframes[keyframes.length - 1].value as Setting, transition: null };
+      return { value: keyframes[keyframes.length - 1].value as Setting, transition: null, segmentRemainingMs: null };
     }
 
     const elapsed = tNow - tAssign;
@@ -656,9 +667,10 @@ export class SceneManager {
             transition: isStep ? null : {
               sFrom, sTo, totalMs: transitionDuration, elapsedMs: elapsedInSegment, isStep: false,
             },
+            segmentRemainingMs: segmentEnd - tElapsed,
           };
         }
-        return { value: kf.value as Setting, transition: null };
+        return { value: kf.value as Setting, transition: null, segmentRemainingMs: segmentEnd - tElapsed };
       }
       cursor = segmentEnd;
     }
@@ -675,14 +687,15 @@ export class SceneManager {
         transition: {
           sFrom, sTo, totalMs: animation.loopTransitionMs, elapsedMs: elapsedInSegment, isStep: false,
         },
+        segmentRemainingMs: totalDuration - tElapsed,
       };
     }
 
     if (animation.loop) {
-      return { value: keyframes[0].value as Setting, transition: null };
+      return { value: keyframes[0].value as Setting, transition: null, segmentRemainingMs: null };
     }
 
-    return { value: keyframes[keyframes.length - 1].value as Setting, transition: null };
+    return { value: keyframes[keyframes.length - 1].value as Setting, transition: null, segmentRemainingMs: null };
   }
 
   eval(pattern: LightValue, tAssign: number, tNow: number): Setting {

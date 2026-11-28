@@ -34,7 +34,8 @@ export interface LightDevice {
     max: number;
     units?: string;
   }>;
-  setCapabilityValue(args: { capabilityId: string; value: boolean | number | string; duration?: number }): Promise<void>;
+  // The Homey API client reads the transition time from opts.duration; a top-level duration is ignored.
+  setCapabilityValue(args: { capabilityId: string; value: boolean | number | string; opts?: { duration?: number } }): Promise<void>;
 }
 
 export interface DeviceProvider {

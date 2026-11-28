@@ -150,7 +150,7 @@ describe('LightEngine', () => {
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       // At least one call should carry a duration > 0 (the hardware fade target command)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const callsWithDuration = calls.filter((c: any) => c[0].duration && c[0].duration > 0);
+      const callsWithDuration = calls.filter((c: any) => c[0].opts?.duration && c[0].opts?.duration > 0);
       expect(callsWithDuration.length).toBeGreaterThan(0);
     });
 
@@ -204,7 +204,7 @@ describe('LightEngine', () => {
         (c: any) => c[0].capabilityId === 'onoff' && c[0].value === false,
       );
       const firstSegment2DimFadeIdx = calls.findIndex(
-        (c: any) => c[0].capabilityId === 'dim' && c[0].duration > 0 && c[0].duration < 2000,
+        (c: any) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0 && c[0].opts?.duration < 2000,
       );
       expect(firstOnoffFalseIdx).toBeLessThan(firstSegment2DimFadeIdx);
     });
@@ -224,13 +224,13 @@ describe('LightEngine', () => {
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       // The hw fade step should use duration only for 'dim', not for hue or saturation
       const dimFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'dim' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0,
       );
       const hueFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'light_hue' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'light_hue' && c[0].opts?.duration > 0,
       );
       const satFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'light_saturation' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'light_saturation' && c[0].opts?.duration > 0,
       );
       expect(dimFade.length).toBeGreaterThan(0);
       expect(hueFade).toHaveLength(0);
@@ -250,10 +250,10 @@ describe('LightEngine', () => {
 
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       const dimFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'dim' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0,
       );
       const hueFade = (calls as any[]).filter(
-        (c) => c[0].capabilityId === 'light_hue' && c[0].duration > 0,
+        (c) => c[0].capabilityId === 'light_hue' && c[0].opts?.duration > 0,
       );
       expect(dimFade).toHaveLength(0);
       expect(hueFade.length).toBeGreaterThan(0);
@@ -271,7 +271,7 @@ describe('LightEngine', () => {
 
       const { calls } = (alice.setCapabilityValue as jest.Mock).mock;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const onoffWithDuration = calls.filter((c: any) => c[0].capabilityId === 'onoff' && c[0].duration > 0);
+      const onoffWithDuration = calls.filter((c: any) => c[0].capabilityId === 'onoff' && c[0].opts?.duration > 0);
       expect(onoffWithDuration).toHaveLength(0);
     });
 
@@ -290,11 +290,11 @@ describe('LightEngine', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const onoffCalls = calls.filter((c: any) => c[0].capabilityId === 'onoff');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const dimCalls = calls.filter((c: any) => c[0].capabilityId === 'dim' && c[0].duration > 0);
+      const dimCalls = calls.filter((c: any) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0);
       // onoff=true must appear before the dim fade (light must be on before hw ramp starts)
       expect(onoffCalls.some((c: any) => c[0].value === true)).toBe(true);
       const firstOnIndex = calls.findIndex((c: any) => c[0].capabilityId === 'onoff' && c[0].value === true);
-      const firstDimFadeIndex = calls.findIndex((c: any) => c[0].capabilityId === 'dim' && c[0].duration > 0);
+      const firstDimFadeIndex = calls.findIndex((c: any) => c[0].capabilityId === 'dim' && c[0].opts?.duration > 0);
       expect(firstOnIndex).toBeLessThan(firstDimFadeIndex);
     });
 
@@ -508,6 +508,59 @@ describe('LightEngine', () => {
 
       expect((deviceProvider.getDevices as jest.Mock).mock.calls.length)
         .toBeGreaterThan(devicesBefore);
+    });
+  });
+
+  // Issue #2: step sequences must advance on their own boundaries, not on the heartbeat
+  describe('step animation scheduling (issue #2)', () => {
+    test('10|3s|00|2s|88|5s|ff plays each step on time with no heartbeat running', async () => {
+      jest.useFakeTimers({ now: 0 });
+      const alice = createMockLightDevice('alice');
+      const deviceProvider = createMockDeviceProvider([alice]);
+      const sceneProvider = createMockSceneProvider(['layer1']);
+      // Heartbeat far longer than the sequence, and never started: only the animation timer can advance it.
+      const engine = createEngine({ sceneProvider, lightControllerDeps: { deviceProvider } }, 600000);
+
+      await engine.setLayer('layer1', 'alice:10|3s|00|2s|88|5s|ff', 0);
+      await engine.tick(0);
+
+      const dimAt = async (ms: number) => {
+        await jest.advanceTimersByTimeAsync(ms - Date.now());
+        const value = engine.getCurrentLightValues().get('alice') as number[];
+        return value[0];
+      };
+
+      expect(await dimAt(1000)).toBeCloseTo(0x10 / 255, 3);
+      expect(await dimAt(2900)).toBeCloseTo(0x10 / 255, 3);
+      expect(await dimAt(3200)).toBeCloseTo(0, 3);
+      expect(await dimAt(4900)).toBeCloseTo(0, 3);
+      expect(await dimAt(5200)).toBeCloseTo(0x88 / 255, 3);
+      expect(await dimAt(9900)).toBeCloseTo(0x88 / 255, 3);
+      expect(await dimAt(10200)).toBeCloseTo(1, 3);
+      expect(await dimAt(20000)).toBeCloseTo(1, 3);
+    });
+
+    test('a looping step pattern keeps cycling across two periods without the heartbeat', async () => {
+      jest.useFakeTimers({ now: 0 });
+      const alice = createMockLightDevice('alice');
+      const deviceProvider = createMockDeviceProvider([alice]);
+      const sceneProvider = createMockSceneProvider(['layer1']);
+      const engine = createEngine({ sceneProvider, lightControllerDeps: { deviceProvider } }, 600000);
+
+      await engine.setLayer('layer1', 'alice:ff|2s|40|2s|', 0);
+      await engine.tick(0);
+
+      const dimAt = async (ms: number) => {
+        await jest.advanceTimersByTimeAsync(ms - Date.now());
+        const value = engine.getCurrentLightValues().get('alice') as number[];
+        return value[0];
+      };
+
+      expect(await dimAt(1000)).toBeCloseTo(1, 3);
+      expect(await dimAt(3000)).toBeCloseTo(0x40 / 255, 3);
+      expect(await dimAt(5000)).toBeCloseTo(1, 3);
+      expect(await dimAt(7000)).toBeCloseTo(0x40 / 255, 3);
+      expect(await dimAt(9000)).toBeCloseTo(1, 3);
     });
   });
 });
